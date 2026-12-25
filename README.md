@@ -1,6 +1,6 @@
 # Retro İndirmeler
 
-Retro Hub, Retro Shield ve Retro Dönüştürücü için Windows kurulum dosyalarının indirme sayfası. Burada yalnızca kurulum dosyaları ve sürüm notları bulunur, kaynak kod yoktur.
+Retro Hub, Retro Shield ve Retro Dönüştürücü için Windows kurulum dosyalarının indirme sayfası. Burada kurulum dosyaları, sürüm notları ve Retro Shield virüs kurallarını her hafta üretip imzalayan betikler bulunur; uygulamaların kaynak kodu yoktur.
 
 Son sürümler [Releases](../../releases) sayfasındadır. Her yayının açıklamasında dosyanın SHA256 değeri yazar; indirdikten sonra karşılaştırabilirsin:
 

@@ -1,0 +1,89 @@
+name: Retro Shield kural paketi
+
+# Her pazartesi YARA Forge'un güncel paketinden, lisansı uygun kuralları süzer, derler, ayrı kural
+# anahtarıyla imzalar ve "retro-shield-kurallar" sürümüne yükler. Bu sürüm "Latest" olmaz, Retro Hub ve
+# öbür uygulamaların güncelleme denetimini etkilemez.
+#
+# Gizli anahtar yalnızca "imzala" işinin imza adımında görünür. İnternetten inen veriyi işleyen
+# "uret" işi anahtarı görmez ve yalnızca okuma yetkisiyle çalışır.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: kurallar
+  cancel-in-progress: false
+
+jobs:
+  uret:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.13"
+      - name: Bağımlılıklar (sürüm ve özet sabit)
+        run: pip install --require-hashes -r requirements-kural.txt
+      - name: YARA Forge çekirdek paketini indir
+        run: curl -fsSL --retry 3 -o core.zip https://github.com/YARAHQ/yara-forge/releases/latest/download/yara-forge-rules-core.zip
+      - name: Süz ve derle
+        run: python scripts/kural_paketi.py core.zip cikti
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: kural-paketi
+          path: cikti/
+          if-no-files-found: error
+          retention-days: 3
+
+  imzala:
+    needs: uret
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.13"
+      - name: Bağımlılıklar (sürüm ve özet sabit)
+        run: pip install --require-hashes -r requirements-kural.txt
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: kural-paketi
+          path: cikti
+      - name: İmzala
+        env:
+          KURAL_IMZA_ANAHTARI: ${{ secrets.KURAL_IMZA_ANAHTARI }}
+        run: |
+          set -euo pipefail
+          test -n "$KURAL_IMZA_ANAHTARI"
+          python scripts/kural_imzala.py cikti/RetroShield-Kurallar-*.rsk
+          ls -l cikti
+      - name: Yayımla
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=retro-shield-kurallar
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "Retro Shield kural paketi" --latest=false \
+              --notes "Retro Shield virüs kuralları. Her hafta kendiliğinden yenilenir ve imzalanır; elle indirmeyin, uygulama kendisi alır."
+          fi
+          gh release upload "$tag" cikti/RetroShield-Kurallar-*.rsk cikti/RetroShield-Kurallar-*.rsk.imza cikti/KURAL-LISANSLARI.txt --clobber
+          keep="$(cd cikti && ls RetroShield-Kurallar-*.rsk | head -1)"
+          gh release view "$tag" --json assets --jq '.assets[].name' | while read -r name; do
+            case "$name" in
+              KURAL-LISANSLARI.txt|"$keep"|"$keep.imza") ;;
+              RetroShield-Kurallar-*) gh release delete-asset "$tag" "$name" --yes ;;
+            esac
+          done
+          gh release edit "$tag" --latest=false
