@@ -4,12 +4,17 @@ name: Retro Shield kural paketi
 # anahtarıyla imzalar ve "retro-shield-kurallar" sürümüne yükler. Bu sürüm "Latest" olmaz, Retro Hub ve
 # öbür uygulamaların güncelleme denetimini etkilemez.
 #
-# Gizli anahtar yalnızca "imzala" işinin imza adımında görünür. İnternetten inen veriyi işleyen
+# Gizli anahtar yalnızca main dalına açık "kural-imza" ortamında, "imzala" işinin imza adımında görünür. İnternetten inen veriyi işleyen
 # "uret" işi anahtarı görmez ve yalnızca okuma yetkisiyle çalışır.
 on:
   schedule:
     - cron: "23 4 * * 1"
   workflow_dispatch:
+    inputs:
+      onayla:
+        description: "Kural sayısındaki büyük değişimi bilinçli olarak onayla"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -33,8 +38,16 @@ jobs:
         run: pip install --require-hashes -r requirements-kural.txt
       - name: YARA Forge çekirdek paketini indir
         run: curl -fsSL --retry 3 -o core.zip https://github.com/YARAHQ/yara-forge/releases/latest/download/yara-forge-rules-core.zip
+      - name: Önceki paketi al (sürüm sırası için)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p onceki
+          gh release download retro-shield-kurallar --pattern 'RetroShield-Kurallar-*.rsk' --dir onceki || true
       - name: Süz ve derle
-        run: python scripts/kural_paketi.py core.zip cikti
+        run: |
+          prev="$(ls onceki/RetroShield-Kurallar-*.rsk 2>/dev/null | head -1 || true)"
+          python scripts/kural_paketi.py core.zip cikti $prev
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: kural-paketi
@@ -45,6 +58,7 @@ jobs:
   imzala:
     needs: uret
     runs-on: ubuntu-latest
+    environment: kural-imza
     permissions:
       contents: write
     steps:
@@ -60,6 +74,19 @@ jobs:
         with:
           name: kural-paketi
           path: cikti
+      - name: Önceki paketi al (varsa)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p onceki
+          gh release download retro-shield-kurallar --pattern 'RetroShield-Kurallar-*.rsk' --dir onceki || true
+      - name: Denetle (tarih, sürüm, kural sayısı)
+        env:
+          KURAL_ONAYLA: ${{ inputs.onayla }}
+        run: |
+          set -euo pipefail
+          prev="$(ls onceki/RetroShield-Kurallar-*.rsk 2>/dev/null | head -1 || true)"
+          python scripts/kural_denetle.py cikti/RetroShield-Kurallar-*.rsk $prev
       - name: İmzala
         env:
           KURAL_IMZA_ANAHTARI: ${{ secrets.KURAL_IMZA_ANAHTARI }}

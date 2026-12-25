@@ -2,8 +2,9 @@
 kural paketini üretir.
 
 Kullanım: python scripts/kural_paketi.py <yara-forge-rules-core.zip> <çıktı klasörü>
+[<önceki paket .rsk>]
 
-Çıktı: RetroShield-Kurallar-<yıl.ay.gün>.rsk (gzip'li, karıştırılmış kural metni) ve
+Çıktı: RetroShield-Kurallar-<yıl.ay.gün*100+sıra>.rsk (gzip'li, karıştırılmış kural metni) ve
 KURAL-LISANSLARI.txt.
 .rsk dosyasının imzası emir'in imza aracıyla atılır. Lisansı belirtilmemiş ("NO LICENSE SET"),
 GPL ve Cuckoo/CAPE lisanslı kaynaklar alınmaz.
@@ -90,6 +91,23 @@ def license_of(text: str) -> str | None:
     return None
 
 
+# Gerçek Windows dosyalarında (Visual Studio, Kaspersky, NSIS kaldırıcısı) yanlış alarm veren
+# kurallar; ölçümle bulundu, pakete alınmaz.
+EXCLUDED_RULES = (
+    "ESET_Sparklinggoblin_Chacha20",
+    "DITEKSHEN_MALWARE_Win_Agentteslav3",
+    "DITEKSHEN_INDICATOR_TOOL_UAC_NSISUAC",
+    "SIGNATURE_BASE_HKTL_Cobaltstrike_Beacon_XOR_Strings",
+)
+
+
+def drop_rules(body: str, names: tuple[str, ...] = EXCLUDED_RULES) -> str:
+    for name in names:
+        body = re.sub(rf"^(?:(?:private|global) )*rule {re.escape(name)}\b.*?^\}}[ \t]*\n", "",
+                      body, flags=re.S | re.M)
+    return body
+
+
 def parse(package: str) -> tuple[str, list[Source], int]:
     head, *blocks = package.split(BLOCK_START)
     imports = "".join(line + "\n" for line in head.splitlines() if line.startswith("import "))
@@ -109,14 +127,14 @@ def parse(package: str) -> tuple[str, list[Source], int]:
         if ident is None:
             skipped += int(count.group(1))
             continue
-        body = block[lic.end():]
+        body = drop_rules(block[lic.end():])
         kept.append(Source(name.group(1).strip(), url.group(1).strip(), commit.group(1).strip(),
                            ident, text, int(count.group(1)), body))
     return imports, kept, skipped
 
 
 def build(zip_path: Path, out_dir: Path, date: str) -> tuple[Path, Path]:
-    import yara
+    import yara_x
 
     with zipfile.ZipFile(zip_path) as zf:
         member = next(n for n in zf.namelist() if n.endswith(".yar"))
@@ -130,7 +148,9 @@ def build(zip_path: Path, out_dir: Path, date: str) -> tuple[Path, Path]:
               " * Ayrıntı ve lisans metinleri: KURAL-LISANSLARI.txt */\n\n")
     text = header + imports + "\n" + OWN_RULES + "\n" + "\n".join(
         f"// Kaynak: {s.name} ({s.url}) lisans: {s.license_id}\n{s.body}" for s in sources)
-    yara.compile(source=text)  # derlenmeyen paket yayımlanmaz
+    if any(re.search(rf"\brule {n}\b", text) for n in EXCLUDED_RULES):
+        raise SystemExit("dışlanan kural pakette kaldı; yayımlanmadı")
+    yara_x.compile(text)  # derlenmeyen paket yayımlanmaz
     out_dir.mkdir(parents=True, exist_ok=True)
     pack = out_dir / f"RetroShield-Kurallar-{date}.rsk"
     pack.write_bytes(scramble(text))
@@ -150,14 +170,33 @@ def build(zip_path: Path, out_dir: Path, date: str) -> tuple[Path, Path]:
     return pack, licenses
 
 
+def next_version(today, previous: Path | None) -> str:
+    """Sürüm: yıl.ay.(gün*100+sıra).
+
+    Aynı gün ikinci paket sırayı artırır; önceki paketten küçük olmaz.
+    """
+    version = (today.year, today.month, today.day * 100 + 1)
+    if previous is not None:
+        m = re.match(r"^RetroShield-Kurallar-(\d+)\.(\d+)\.(\d+)\.rsk$", previous.name)
+        if m:
+            old = tuple(int(x) for x in m.groups())
+            if old >= version:
+                if old[:2] == version[:2] and old[2] >= 100 and old[2] // 100 == today.day:
+                    version = (old[0], old[1], old[2] + 1)
+                else:
+                    raise SystemExit("önceki paketin sürümü bugünkünden büyük; yayımlanmadı")
+    return ".".join(map(str, version))
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
+    if len(argv) not in (3, 4):
         print(__doc__)
         return 2
-    from datetime import date
+    from datetime import UTC, datetime
 
-    d = date.today()
-    pack, lic = build(Path(argv[1]), Path(argv[2]), f"{d.year}.{d.month}.{d.day}")
+    previous = Path(argv[3]) if len(argv) == 4 and Path(argv[3]).is_file() else None
+    version = next_version(datetime.now(UTC).date(), previous)
+    pack, lic = build(Path(argv[1]), Path(argv[2]), version)
     print(pack, pack.stat().st_size, lic)
     return 0
 
