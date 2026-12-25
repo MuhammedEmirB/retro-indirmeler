@@ -3,7 +3,8 @@ kural paketini üretir.
 
 Kullanım: python scripts/kural_paketi.py <yara-forge-rules-core.zip> <çıktı klasörü>
 
-Çıktı: RetroShield-Kurallar-<yıl.ay.gün>.rsk (gzip'li kural metni) ve KURAL-LISANSLARI.txt.
+Çıktı: RetroShield-Kurallar-<yıl.ay.gün>.rsk (gzip'li, karıştırılmış kural metni) ve
+KURAL-LISANSLARI.txt.
 .rsk dosyasının imzası emir'in imza aracıyla atılır. Lisansı belirtilmemiş ("NO LICENSE SET"),
 GPL ve Cuckoo/CAPE lisanslı kaynaklar alınmaz.
 """
@@ -11,11 +12,30 @@ GPL ve Cuckoo/CAPE lisanslı kaynaklar alınmaz.
 from __future__ import annotations
 
 import gzip
+import hashlib
 import re
 import sys
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+
+# Karıştırma gizlilik için değil, yanlış alarm içindir: kural metni zararlı örüntüleri düz yazı
+# taşıdığından başka antivirüsler dosyayı keser. src/retroshield/services/rule_pack.py ile aynı
+# olmalı (tests/test_own_engine.py denetler).
+MAGIC = b"RSK1"
+SCRAMBLE_KEY = b"RetroShield-Kural-Paketi-v1-yanlis-alarm-onleme"
+
+
+def scramble(text: str) -> bytes:
+    data = gzip.compress(text.encode("utf-8"), 9, mtime=0)
+    key = bytearray()
+    counter = 0
+    while len(key) < len(data):
+        key += hashlib.sha256(SCRAMBLE_KEY + counter.to_bytes(8, "big")).digest()
+        counter += 1
+    mixed = int.from_bytes(data, "big") ^ int.from_bytes(bytes(key[:len(data)]), "big")
+    return MAGIC + mixed.to_bytes(len(data), "big")
+
 
 # Retro Shield'ın kendi kuralı: standart EICAR deneme dosyasını tanır (zararsızdır, ürünün
 # çalıştığını denemek içindir). Metin onaltılık yazıldı, böylece paketin kendisi başka
@@ -113,11 +133,15 @@ def build(zip_path: Path, out_dir: Path, date: str) -> tuple[Path, Path]:
     yara.compile(source=text)  # derlenmeyen paket yayımlanmaz
     out_dir.mkdir(parents=True, exist_ok=True)
     pack = out_dir / f"RetroShield-Kurallar-{date}.rsk"
-    pack.write_bytes(gzip.compress(text.encode("utf-8"), 9, mtime=0))
+    pack.write_bytes(scramble(text))
     notes = ["Retro Shield kural paketinin üçüncü taraf kuralları ve lisansları", "=" * 60, "",
              f"Paket tarihi: {date}. Kaynak derleme: YARA Forge (https://github.com/YARAHQ/yara-forge).",
              "Aşağıdaki kuralların telif hakkı sahiplerine teşekkür ederiz. Her kural, kendi",
-             "kaynağının lisansı altındadır; lisans metinleri aşağıda olduğu gibi verilmiştir.", ""]
+             "kaynağının lisansı altındadır; lisans metinleri aşağıda olduğu gibi verilmiştir.",
+             "Not: .rsk dosyası bilinen bir anahtarla karıştırılmıştır. Bu gizlilik için değil, kural",
+             "metinlerindeki zararlı yazılım örüntülerini başka antivirüslerin yanlışlıkla bulgu",
+             "saymasını önlemek içindir; kurallar uygulamada bellekte açılır, imza karışık dosyayı",
+             "denetler.", ""]
     for s in sources:
         notes += ["-" * 60, f"{s.name}  ({s.rules} kural, {s.license_id})",
                   f"Depo: {s.url}   Sürüm: {s.commit}", "", s.license_text, ""]
